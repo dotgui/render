@@ -552,6 +552,27 @@ impl Engine {
             .map(|rect| vec![rect.x, rect.y, rect.width, rect.height]))
     }
 
+    /// The lines of the text element whose `attribute` is `value`, as JSON:
+    /// `[{ top, height, baseline, text, carets }]` in document pixels, where
+    /// `carets` holds a position before each character and after the last. What
+    /// an editor puts its caret and selection on, so they sit on the
+    /// renderer's own glyphs. `undefined` when no text element matches.
+    pub fn text_lines(
+        &self,
+        xml: &str,
+        attribute: &str,
+        value: &str,
+        library: Option<bool>,
+    ) -> Result<Option<String>, JsValue> {
+        let kept = self.page_for(xml, library)?;
+        kept.page
+            .text_lines(attribute, value, Some(&kept.fonts))
+            .map(|lines| {
+                serde_json::to_string(&lines).map_err(|err| JsValue::from_str(&err.to_string()))
+            })
+            .transpose()
+    }
+
     /// An area of the page, in document pixels, drawn at `scale` — ready for a
     /// canvas. Its edges snap outward to whole pixels; the frame's `x` and `y`
     /// say where it landed.

@@ -1854,61 +1854,15 @@ fn paint_content(
 
     match &node.content {
         PaintContent::None => {}
-        PaintContent::Text {
-            segments,
-            max_lines,
-            truncate,
-            text_align,
-            white_space,
-            text_wrap,
-            word_break,
-            paragraph_indent,
-            list_marker,
-            list_indent,
-            vertical_align,
-            leading_trim,
-            ..
-        } => {
-            let styles = segments
-                .iter()
-                .map(|segment| RunStyle::resolve(segment, node, font, fonts))
-                .collect::<Vec<_>>();
-
-            if styles.iter().all(|style| !style.is_drawable()) {
+        PaintContent::Text { .. } => {
+            let Some(block) = TextBlock::of(node, font, fonts) else {
+                return;
+            };
+            if block.styles.iter().all(|style| !style.is_drawable()) {
                 paint_text_placeholder(pixmap, node);
                 return;
             }
-
-            let runs = segments
-                .iter()
-                .enumerate()
-                .map(|(index, segment)| text::Run {
-                    text: segment.value.clone(),
-                    style: index,
-                })
-                .collect::<Vec<_>>();
-
-            paint_text(
-                pixmap,
-                node,
-                &styles,
-                &runs,
-                *max_lines,
-                *truncate,
-                text_align.as_deref(),
-                text::WrapOptions::new(
-                    white_space.as_deref(),
-                    text_wrap.as_deref(),
-                    word_break.as_deref(),
-                    *paragraph_indent,
-                ),
-                BlockStyle {
-                    list_marker: list_marker.as_deref(),
-                    list_indent: *list_indent,
-                    vertical_align: vertical_align.as_deref(),
-                    leading_trim: leading_trim.is_some(),
-                },
-            );
+            paint_text(pixmap, node, &block);
         }
         PaintContent::Image {
             src,
@@ -2345,19 +2299,94 @@ struct BlockStyle<'a> {
     leading_trim: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_text(
-    pixmap: &mut Pixmap,
-    node: &SceneNode,
-    styles: &[RunStyle<'_>],
-    runs: &[text::Run],
+/// A text node's runs, the styles they resolve to, and how the block is set:
+/// everything laying its lines out needs.
+struct TextBlock<'a> {
+    styles: Vec<RunStyle<'a>>,
+    runs: Vec<text::Run>,
     max_lines: Option<usize>,
     truncate: bool,
-    text_align: Option<&str>,
-    mut wrap: text::WrapOptions,
-    block: BlockStyle<'_>,
-) {
-    let measure = |text: &str, style: usize| styles[style].width(text);
+    text_align: Option<&'a str>,
+    wrap: text::WrapOptions,
+    block: BlockStyle<'a>,
+}
+
+impl<'a> TextBlock<'a> {
+    /// `None` when the node is not text.
+    fn of(
+        node: &'a SceneNode,
+        font: Option<&'a Font>,
+        fonts: Option<&'a FontStore>,
+    ) -> Option<Self> {
+        let PaintContent::Text {
+            segments,
+            max_lines,
+            truncate,
+            text_align,
+            white_space,
+            text_wrap,
+            word_break,
+            paragraph_indent,
+            list_marker,
+            list_indent,
+            vertical_align,
+            leading_trim,
+            ..
+        } = &node.content
+        else {
+            return None;
+        };
+        Some(Self {
+            styles: segments
+                .iter()
+                .map(|segment| RunStyle::resolve(segment, node, font, fonts))
+                .collect(),
+            runs: segments
+                .iter()
+                .enumerate()
+                .map(|(index, segment)| text::Run {
+                    text: segment.value.clone(),
+                    style: index,
+                })
+                .collect(),
+            max_lines: *max_lines,
+            truncate: *truncate,
+            text_align: text_align.as_deref(),
+            wrap: text::WrapOptions::new(
+                white_space.as_deref(),
+                text_wrap.as_deref(),
+                word_break.as_deref(),
+                *paragraph_indent,
+            ),
+            block: BlockStyle {
+                list_marker: list_marker.as_deref(),
+                list_indent: *list_indent,
+                vertical_align: vertical_align.as_deref(),
+                leading_trim: leading_trim.is_some(),
+            },
+        })
+    }
+}
+
+/// One line of a text block, placed: where its box and baseline are, where its
+/// runs start, and the list marker on the first line.
+struct PlacedLine {
+    top: f32,
+    height: f32,
+    baseline: f32,
+    /// Where the first run starts, after alignment and the first line's indent.
+    x: f32,
+    marker: Option<f32>,
+    runs: text::Line,
+}
+
+/// Wraps and places a text block's lines in the node's box. Painting draws
+/// these, and editors put a caret on them, so the two never disagree.
+fn place_text_lines(node: &SceneNode, text: &TextBlock<'_>) -> Vec<PlacedLine> {
+    let styles = &text.styles;
+    let block = text.block;
+    let mut wrap = text.wrap;
+    let measure = |run_text: &str, style: usize| styles[style].width(run_text);
 
     // The marker sits on the first line ahead of the text, so it takes room
     // there exactly as an indent does — and is drawn in that room below.
@@ -2369,8 +2398,8 @@ fn paint_text(
     let left = node.bounds.x + block.list_indent;
     let width = (node.bounds.width - block.list_indent).max(0.0);
 
-    let mut lines = text::wrap_runs(runs, Some(width), &measure, wrap);
-    text::apply_line_limit_and_ellipsis(&mut lines, max_lines, truncate, width, &measure);
+    let mut lines = text::wrap_runs(&text.runs, Some(width), &measure, wrap);
+    text::apply_line_limit_and_ellipsis(&mut lines, text.max_lines, text.truncate, width, &measure);
 
     // `vertical-align` places a block shorter than its box, so the block's own
     // height has to be known before the first line is drawn.
@@ -2394,6 +2423,7 @@ fn paint_text(
             _ => 0.0,
         };
 
+    let mut placed = Vec::new();
     for (index, line) in lines.into_iter().enumerate() {
         // The tallest run on the line sets the line box and the shared
         // baseline, so a larger segment is not clipped by its neighbours.
@@ -2425,32 +2455,97 @@ fn paint_text(
         // is that much wider and the text starts that much further in.
         let indent = if index == 0 { wrap.indent } else { 0.0 };
         let line_width = text::line_width(&line, &measure) + indent;
-        let start = aligned_text_x(left, width, line_width, text_align);
-        let mut cursor_x = start + indent;
+        let start = aligned_text_x(left, width, line_width, text.text_align);
 
-        // The marker is drawn in the room the indent reserved for it, ahead of
-        // the first line's own indent.
-        if index == 0 {
-            if let Some(marker) = block.list_marker {
-                let mut marker_x = start + indent - marker_width;
-                styles[0].draw(pixmap, marker, &mut marker_x, baseline);
-            }
+        placed.push(PlacedLine {
+            top: line_top,
+            height: line_height - trim,
+            baseline,
+            x: start + indent,
+            // The marker is drawn in the room the indent reserved for it,
+            // ahead of the first line's own indent.
+            marker: (index == 0 && block.list_marker.is_some())
+                .then_some(start + indent - marker_width),
+            runs: line,
+        });
+        line_top += line_height - trim;
+    }
+    placed
+}
+
+fn paint_text(pixmap: &mut Pixmap, node: &SceneNode, text: &TextBlock<'_>) {
+    let styles = &text.styles;
+    for line in place_text_lines(node, text) {
+        if let (Some(mut marker_x), Some(marker)) = (line.marker, text.block.list_marker) {
+            styles[0].draw(pixmap, marker, &mut marker_x, line.baseline);
         }
-
-        for run in &line {
+        let mut cursor_x = line.x;
+        for run in &line.runs {
             let style = &styles[run.style];
             // A shifted run rides above the line's shared baseline without
             // moving anything else on it.
-            let run_baseline = baseline - style.baseline_shift;
+            let run_baseline = line.baseline - style.baseline_shift;
             let run_start = cursor_x;
-            styles[run.style].draw(pixmap, &run.text, &mut cursor_x, run_baseline);
+            style.draw(pixmap, &run.text, &mut cursor_x, run_baseline);
             // Drawn after the glyphs, so a rule that overlaps them sits on
             // top the way an underline does in every other engine.
             style.draw_decoration(pixmap, &run.text, run_start, cursor_x, run_baseline);
         }
-
-        line_top += line_height - trim;
     }
+}
+
+/// One line of a text node as drawn, in document pixels: its box, its
+/// baseline, the characters on it, and where a caret goes before each of them
+/// and after the last.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TextLineGeometry {
+    pub top: f32,
+    pub height: f32,
+    pub baseline: f32,
+    pub text: String,
+    /// `text.chars().count() + 1` positions, left to right.
+    pub carets: Vec<f32>,
+}
+
+/// Where a horizontal text node's lines and characters are, as painting places
+/// them: what an editor needs to draw a caret and a selection over the
+/// renderer's own text. `None` for anything else, and for vertical text.
+pub fn text_line_geometry(
+    node: &SceneNode,
+    fonts: Option<&FontStore>,
+) -> Option<Vec<TextLineGeometry>> {
+    if vertical_writing_mode(node).is_some() {
+        return None;
+    }
+    let block = TextBlock::of(node, default_font(), fonts)?;
+    let lines = place_text_lines(node, &block)
+        .into_iter()
+        .map(|line| {
+            let mut text = String::new();
+            let mut carets = vec![line.x];
+            let mut cursor = line.x;
+            for run in &line.runs {
+                let style = &block.styles[run.style];
+                for (end, ch) in run
+                    .text
+                    .char_indices()
+                    .map(|(at, ch)| (at + ch.len_utf8(), ch))
+                {
+                    carets.push(cursor + style.width(&run.text[..end]));
+                    text.push(ch);
+                }
+                cursor += style.width(&run.text);
+            }
+            TextLineGeometry {
+                top: line.top,
+                height: line.height,
+                baseline: line.baseline,
+                text,
+                carets,
+            }
+        })
+        .collect();
+    Some(lines)
 }
 
 /// The face undeclared text falls back to, read from disk once per process

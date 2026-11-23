@@ -13,8 +13,9 @@
 use crate::{
     build_scene, compute_taffy_layout_with_text, paint_scene_region_to_png_bytes,
     paint_scene_region_to_rgba, paint_scene_to_png_bytes, paint_scene_to_rgba, scene_changes,
-    scene_pixel_size, AssetCache, FontStore, GuiDocument, LayoutBox, LayoutRect, PaintError,
-    PixelRect, Scene, SceneChanges, TaffyLayoutError,
+    scene_pixel_size, text_line_geometry, AssetCache, FontStore, GuiDocument, LayoutBox,
+    LayoutRect, PaintError, PixelRect, Scene, SceneChanges, SceneNode, TaffyLayoutError,
+    TextLineGeometry,
 };
 use std::sync::{Arc, Mutex};
 
@@ -157,6 +158,22 @@ impl Page {
         find_box(&self.layout, attribute, value).map(|found| found.rect)
     }
 
+    /// The lines of the text element whose `attribute` is `value`, and where a
+    /// caret goes between each of its characters, as painting places them.
+    /// `None` when no text element matches.
+    pub fn text_lines(
+        &self,
+        attribute: &str,
+        value: &str,
+        fonts: Option<&FontStore>,
+    ) -> Option<Vec<TextLineGeometry>> {
+        // The scene carries no attributes: its text node is the one painted in
+        // the element's laid-out box.
+        let rect = find_box(&self.layout, attribute, value)?.rect;
+        let node = find_text_node(&self.scene.root, rect)?;
+        text_line_geometry(node, fonts)
+    }
+
     /// An area of the page, given in document pixels, at `scale`, as straight
     /// RGBA. The area's edges are snapped outward to whole pixels. What lies
     /// past the page is transparent.
@@ -259,6 +276,23 @@ fn screenshot_region(area: LayoutRect, scale: f32) -> Result<PixelRect, PaintErr
     Ok(region)
 }
 
+/// The text node painted in `rect`.
+fn find_text_node(node: &SceneNode, rect: LayoutRect) -> Option<&SceneNode> {
+    let same = |a: f32, b: f32| (a - b).abs() < 0.01;
+    let bounds = node.bounds;
+    if matches!(node.content, crate::PaintContent::Text { .. })
+        && same(bounds.x, rect.x)
+        && same(bounds.y, rect.y)
+        && same(bounds.width, rect.width)
+        && same(bounds.height, rect.height)
+    {
+        return Some(node);
+    }
+    node.children
+        .iter()
+        .find_map(|child| find_text_node(child, rect))
+}
+
 fn find_box<'a>(node: &'a LayoutBox, attribute: &str, value: &str) -> Option<&'a LayoutBox> {
     if node
         .attributes
@@ -291,6 +325,39 @@ mod tests {
         <rect w="40" h="20" fill="#ff0000" />
       </col>
     </gui>"##;
+
+    #[test]
+    fn text_lines_put_a_caret_between_every_character_as_painted() {
+        let xml = r##"<gui version="0.4.4">
+          <col w="120" fill="#ffffff">
+            <text data-uid="t" w="120" value="Hello wide world" font-size="16" fill="#111111" />
+          </col>
+        </gui>"##;
+        let page = Page::new(parse_gui_xml(xml).unwrap(), &FontStore::default()).unwrap();
+        let lines = page
+            .text_lines("data-uid", "t", None)
+            .expect("the text is found");
+        let text: String = lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            text.split_whitespace().collect::<Vec<_>>(),
+            ["Hello", "wide", "world"]
+        );
+        for line in &lines {
+            assert_eq!(line.carets.len(), line.text.chars().count() + 1);
+            assert!(
+                line.carets.windows(2).all(|pair| pair[1] >= pair[0]),
+                "carets run left to right"
+            );
+            assert!(line.height > 0.0 && line.baseline > line.top);
+        }
+        // Lines stack down the box.
+        assert!(lines.windows(2).all(|pair| pair[1].top > pair[0].top));
+        assert!(page.text_lines("data-uid", "missing", None).is_none());
+    }
 
     fn page() -> Page {
         Page::new(parse_gui_xml(XML).unwrap(), &FontStore::default()).unwrap()
