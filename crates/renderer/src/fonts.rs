@@ -311,6 +311,22 @@ impl FontFace {
         .max(0.0)
     }
 
+    /// How far the face's glyphs reach above and below the baseline at
+    /// `font_size`, both as positive distances: the height a caret spans.
+    pub fn ascent_descent(&self, font_size: f32, axes: &FontAxes) -> (f32, f32) {
+        if let Some(face) = self.variable_face(axes) {
+            let scale = font_size / face.units_per_em() as f32;
+            return (
+                face.ascender() as f32 * scale,
+                -(face.descender() as f32) * scale,
+            );
+        }
+        self.fallback
+            .horizontal_line_metrics(font_size)
+            .map(|metrics| (metrics.ascent, -metrics.descent))
+            .unwrap_or((font_size * 0.8, font_size * 0.2))
+    }
+
     pub fn baseline_offset(&self, font_size: f32, line_height: f32, axes: &FontAxes) -> f32 {
         if let Some(face) = self.variable_face(axes) {
             let scale = font_size / face.units_per_em() as f32;

@@ -353,6 +353,10 @@ mod tests {
                 "carets run left to right"
             );
             assert!(line.height > 0.0 && line.baseline > line.top);
+            // A caret spans the glyphs, not the line box.
+            assert!(
+                line.ascent > 0.0 && line.descent > 0.0 && line.ascent + line.descent <= 16.0 * 1.6
+            );
         }
         // Lines stack down the box.
         assert!(lines.windows(2).all(|pair| pair[1].top > pair[0].top));

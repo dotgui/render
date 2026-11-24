@@ -2151,6 +2151,18 @@ impl<'a> RunStyle<'a> {
         }
     }
 
+    /// The face's reach above and below the baseline, as positive distances.
+    fn ascent_descent(&self) -> (f32, f32) {
+        match (self.face, self.fallback) {
+            (Some(face), _) => face.ascent_descent(self.font_size, &self.axes),
+            (None, Some(font)) => font
+                .horizontal_line_metrics(self.font_size)
+                .map(|metrics| (metrics.ascent, -metrics.descent))
+                .unwrap_or((self.font_size * 0.8, self.font_size * 0.2)),
+            (None, None) => (self.font_size * 0.8, self.font_size * 0.2),
+        }
+    }
+
     fn baseline_offset(&self, line_height: f32) -> f32 {
         match (self.face, self.fallback) {
             (Some(face), _) => face.baseline_offset(self.font_size, line_height, &self.axes),
@@ -2502,6 +2514,10 @@ pub struct TextLineGeometry {
     pub top: f32,
     pub height: f32,
     pub baseline: f32,
+    /// How far the line's glyphs reach above and below the baseline: the
+    /// span of a caret, which a tall line-height would otherwise stretch.
+    pub ascent: f32,
+    pub descent: f32,
     pub text: String,
     /// `text.chars().count() + 1` positions, left to right.
     pub carets: Vec<f32>,
@@ -2521,6 +2537,14 @@ pub fn text_line_geometry(
     let lines = place_text_lines(node, &block)
         .into_iter()
         .map(|line| {
+            let (ascent, descent) = line
+                .runs
+                .iter()
+                .map(|run| block.styles[run.style].ascent_descent())
+                .chain(block.styles.first().map(RunStyle::ascent_descent))
+                .fold((0.0_f32, 0.0_f32), |(a, d), (ra, rd)| {
+                    (a.max(ra), d.max(rd))
+                });
             let mut text = String::new();
             let mut carets = vec![line.x];
             let mut cursor = line.x;
@@ -2540,6 +2564,8 @@ pub fn text_line_geometry(
                 top: line.top,
                 height: line.height,
                 baseline: line.baseline,
+                ascent,
+                descent,
                 text,
                 carets,
             }
