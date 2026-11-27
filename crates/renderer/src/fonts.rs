@@ -2,7 +2,8 @@ use crate::{AssetCache, AssetError, FontInfo, GuiDocument, GuiNode, TextMeasurer
 use fontdue::{Font, FontSettings};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -36,7 +37,24 @@ pub struct FontFace {
     bytes: Rc<Vec<u8>>,
     weight: f32,
     collection_index: u32,
+    /// Widths already measured. Shaping is most of what laying a page out
+    /// costs, and an edit lays the whole page out again with almost every run
+    /// unchanged; a host that keeps its `FontStore` between edits measures
+    /// only the runs that are new.
+    widths: RefCell<HashMap<WidthKey, f32>>,
 }
+
+/// A run measured at one size with one set of axes.
+#[derive(PartialEq, Eq, Hash)]
+struct WidthKey {
+    text: String,
+    font_size: u32,
+    axes: Vec<(u32, u32)>,
+}
+
+/// Measured widths kept per face before the cache starts over: enough for a
+/// long document's every run and wrap candidate, small enough not to matter.
+const KEPT_WIDTHS: usize = 50_000;
 
 /// The variable-font axes a run of text asks for, beyond its weight.
 ///
@@ -187,6 +205,7 @@ impl FontFace {
             bytes: Rc::clone(&parsed.bytes),
             weight: normalize_weight(weight).parse().unwrap_or(400.0),
             collection_index: parsed.collection_index,
+            widths: RefCell::default(),
         }
     }
 
@@ -195,6 +214,28 @@ impl FontFace {
     }
 
     pub fn text_width(&self, value: &str, font_size: f32, axes: &FontAxes) -> f32 {
+        let key = WidthKey {
+            text: value.to_owned(),
+            font_size: font_size.to_bits(),
+            axes: axes
+                .effective(self.weight)
+                .into_iter()
+                .map(|(tag, amount)| (tag.0, amount.to_bits()))
+                .collect(),
+        };
+        if let Some(&width) = self.widths.borrow().get(&key) {
+            return width;
+        }
+        let width = self.measure_width(value, font_size, axes);
+        let mut widths = self.widths.borrow_mut();
+        if widths.len() >= KEPT_WIDTHS {
+            widths.clear();
+        }
+        widths.insert(key, width);
+        width
+    }
+
+    fn measure_width(&self, value: &str, font_size: f32, axes: &FontAxes) -> f32 {
         // Shaping is the accurate answer: it applies the face's own kerning
         // and substitutions, which summing per-glyph advances cannot see.
         // Painting shapes the same run, so the two agree by construction.
@@ -1489,6 +1530,7 @@ mod tests {
             bytes: Rc::new(bytes),
             weight: 400.0,
             collection_index: 0,
+            widths: RefCell::default(),
         })
     }
 
