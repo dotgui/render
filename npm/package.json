@@ -1,6 +1,6 @@
 {
   "name": "@dotgui/render",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "The dotgui renderer: .gui drawn by Rust, compiled to WebAssembly \u2014 in Node, and on a <gui-canvas> in the browser. Reads documents up to spec 0.4.4.",
   "license": "MIT",
   "type": "module",
