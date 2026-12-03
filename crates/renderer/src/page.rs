@@ -327,6 +327,22 @@ mod tests {
     </gui>"##;
 
     #[test]
+    fn a_screens_board_position_does_not_move_it_on_its_own_page() {
+        // RFC-0058: a root's x/y is where the screen sits on the package's
+        // board; drawn on its own, the screen starts at the page's corner.
+        for root in [
+            r##"<col x="490" y="300" w="100" data-uid="r"><rect w="40" h="20" fill="#ff0000" /></col>"##,
+            r##"<frame x="-50" y="20" w="100" h="60" data-uid="r"><rect w="40" h="20" fill="#ff0000" /></frame>"##,
+        ] {
+            let xml = format!(r#"<gui version="0.4.5">{root}</gui>"#);
+            let page = Page::new(parse_gui_xml(&xml).unwrap(), &FontStore::default()).unwrap();
+            let rect = page.element_bounds("data-uid", "r").expect("the root is found");
+            assert_eq!((rect.x, rect.y), (0.0, 0.0), "{root}");
+            assert_eq!(page.size().0, 100.0);
+        }
+    }
+
+    #[test]
     fn text_lines_put_a_caret_between_every_character_as_painted() {
         let xml = r##"<gui version="0.4.4">
           <col w="120" fill="#ffffff">
