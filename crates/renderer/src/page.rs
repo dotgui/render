@@ -336,7 +336,9 @@ mod tests {
         ] {
             let xml = format!(r#"<gui version="0.4.5">{root}</gui>"#);
             let page = Page::new(parse_gui_xml(&xml).unwrap(), &FontStore::default()).unwrap();
-            let rect = page.element_bounds("data-uid", "r").expect("the root is found");
+            let rect = page
+                .element_bounds("data-uid", "r")
+                .expect("the root is found");
             assert_eq!((rect.x, rect.y), (0.0, 0.0), "{root}");
             assert_eq!(page.size().0, 100.0);
         }
