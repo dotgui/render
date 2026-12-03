@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "dotgui-renderer"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
  "fontdue",
  "image",
@@ -234,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "dotgui-renderer-wasm"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
  "dotgui-renderer",
  "image",
